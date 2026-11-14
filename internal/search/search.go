@@ -118,6 +118,12 @@ func run(ctx context.Context, out chan<- batch, root, query string, active *Acti
 			skipped++
 			continue
 		}
+		// Resolving a path costs a system call per component (several per
+		// component on Windows), so it is done at a file's first hit and shared
+		// by the rest, not repeated for each of up to 1000 hits.
+		var base navigation.Location
+		var shown string
+		resolved := false
 		for row, line := range strings.Split(content, "\n") {
 			if ctx.Err() != nil {
 				return
@@ -126,14 +132,19 @@ func run(ctx context.Context, out chan<- batch, root, query string, active *Acti
 			if byteIndex < 0 {
 				continue
 			}
-			location := navigation.NewLocation(path)
+			if !resolved {
+				base = navigation.NewLocation(path)
+				relative := path
+				if rest, ok := fsx.StripPrefix(path, root); ok {
+					relative = rest
+				}
+				shown = walk.Lossy(filepath.ToSlash(relative))
+				resolved = true
+			}
+			location := base
 			location.Row = row
 			location.Col = utf8.RuneCountInString(line[:byteIndex])
-			relative := path
-			if rest, ok := fsx.StripPrefix(path, root); ok {
-				relative = rest
-			}
-			label := fmt.Sprintf("%s:%d:%d  %s", walk.Lossy(filepath.ToSlash(relative)), row+1, location.Col+1, preview(line))
+			label := fmt.Sprintf("%s:%d:%d  %s", shown, row+1, location.Col+1, preview(line))
 			hits = append(hits, navigation.Target{Location: location, Label: label})
 			count++
 			if len(hits) == hitBatch {
